@@ -56,7 +56,6 @@ export class GameScene extends Phaser.Scene {
   private potText!: Phaser.GameObjects.Text;
   private infoText!: Phaser.GameObjects.Text;
   private showTexts: Phaser.GameObjects.Text[] = [];
-  private autoButton!: Button;
   private confirmButton!: Button;
   private nextButton!: Button;
 
@@ -89,9 +88,8 @@ export class GameScene extends Phaser.Scene {
       this.add.text(width / 2, 275 + i * 26, '', { ...TEXT, fontSize: '18px' }).setOrigin(0.5),
     );
 
-    this.autoButton = makeButton(this, width / 2 - 230, 650, 'Auto-arrange', () => this.autoArrange(), 210);
-    this.confirmButton = makeButton(this, width / 2, 650, 'Confirm', () => this.confirm(), 210);
-    this.nextButton = makeButton(this, width / 2 + 230, 650, 'Next round', () => this.next(), 210);
+    this.confirmButton = makeButton(this, width / 2 - 115, 650, 'Confirm', () => this.confirm(), 210);
+    this.nextButton = makeButton(this, width / 2 + 115, 650, 'Next round', () => this.next(), 210);
     makeButton(this, 70, 690, 'Menu', () => this.scene.start('TitleScene'), 110);
 
     this.startRound();
@@ -199,7 +197,6 @@ export class GameScene extends Phaser.Scene {
 
   private setPhase(phase: Phase): void {
     this.phase = phase;
-    this.autoButton.setEnabled(phase === 'arranging');
     this.confirmButton.setEnabled(phase === 'arranging');
     this.nextButton.container.setVisible(phase === 'roundOver');
   }
@@ -318,14 +315,6 @@ export class GameScene extends Phaser.Scene {
       v.setHighlight(i === index);
       v.y = HUMAN_Y - (i === index ? 14 : 0);
     });
-  }
-
-  private autoArrange(): void {
-    sounds.swap();
-    this.humanCards = botArrange(this.humanCards, this.inRound.length - 1).flat();
-    this.selected = null;
-    this.drawHuman();
-    this.showArrangeHint();
   }
 
   // ---------- Drawing ----------
