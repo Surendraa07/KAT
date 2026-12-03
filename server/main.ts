@@ -5,6 +5,7 @@
 // browser opens one WebSocket to this server; the server decides everything else.
 
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Rooms } from './rooms.ts';
 import type { ClientMessage, ServerMessage } from '../src/net/protocol.ts';
@@ -18,7 +19,17 @@ const rooms = new Rooms((playerId, message: ServerMessage) => {
   if (socket && socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
 });
 
-const server = new WebSocketServer({ port: PORT });
+// A plain web server too, so the hosting service (and you, in a browser) can check that
+// the game server is up. WebSocket connections start as a web request and get "upgraded".
+const http = createServer((_req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end(`Kitti server is running. ${sockets.size} players online.`);
+});
+const server = new WebSocketServer({ server: http });
+
+// Hosting services close connections that stay silent too long, so ping everyone every
+// 25 seconds. The browser answers pings automatically.
+setInterval(() => server.clients.forEach((socket) => socket.ping()), 25_000);
 
 server.on('connection', (socket) => {
   // Give every connection its own id. The player never chooses it, so they can't pretend
@@ -46,4 +57,4 @@ server.on('connection', (socket) => {
   });
 });
 
-console.log(`Kitti server listening on ws://localhost:${PORT}`);
+http.listen(PORT, () => console.log(`Kitti server listening on ws://localhost:${PORT}`));

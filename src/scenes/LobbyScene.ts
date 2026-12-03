@@ -127,7 +127,9 @@ export class LobbyScene extends Phaser.Scene {
     try {
       this.connection = await Connection.open();
     } catch (error) {
-      this.setStatus(`${(error as Error).message}. Is it running? (npm run server)`, true);
+      // The free hosted server sleeps when nobody has played for a while and takes about a minute to wake.
+      const tip = import.meta.env.DEV ? 'Is it running? (npm run server)' : 'It may be waking up - try again in a minute.';
+      this.setStatus(`${(error as Error).message}. ${tip}`, true);
       return false;
     } finally {
       this.setButtonsEnabled(true);
