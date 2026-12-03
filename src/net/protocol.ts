@@ -2,6 +2,8 @@
 // Both sides import this file, so they always agree on what a message looks like.
 // Every message is a plain object with a `type`, sent as JSON text.
 
+import type { Card } from '../game/card.ts';
+
 export interface RoomPlayer {
   id: string;
   name: string;
@@ -12,13 +14,25 @@ export interface RoomPlayer {
 export type ClientMessage =
   | { type: 'create'; name: string } // make a new room and join it
   | { type: 'join'; code: string; name: string } // join a friend's room by its code
-  | { type: 'leave' };
+  | { type: 'leave' }
+  | { type: 'start' } // host only: deal a new round to everyone in the room
+  | { type: 'arrange'; groups: Card[][] }; // my 3 groups, strongest first
 
 /** Server -> client */
 export type ServerMessage =
   | { type: 'joined'; code: string; you: string } // you are in room `code`; `you` is your player id
-  | { type: 'room'; code: string; players: RoomPlayer[] } // the room's current player list
+  | { type: 'room'; code: string; players: RoomPlayer[]; playing: boolean } // player list; playing = a round is on
+  | { type: 'dealt'; round: number; cards: Card[]; players: RoomPlayer[] } // only YOUR cards; players = who is in the round
+  | { type: 'arranged'; ready: string[] } // ids of players who have confirmed their groups
+  | { type: 'reveal'; arrangements: RevealedHand[]; showWinners: (string | null)[]; winner: string | null } // null = voided / kitti
+  | { type: 'cancelled'; message: string } // the round was stopped, e.g. too many players left
   | { type: 'error'; message: string };
+
+/** One player's groups, sent to everyone only after all players have confirmed. */
+export interface RevealedHand {
+  id: string;
+  groups: Card[][];
+}
 
 export const ROOM_CODE_LENGTH = 4;
 export const MAX_NAME_LENGTH = 12;

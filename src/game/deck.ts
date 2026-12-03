@@ -1,5 +1,5 @@
-import { SETTINGS } from '../settings';
-import { RANKS, SUITS, type Card } from './card';
+import { SETTINGS } from '../settings.ts';
+import { RANKS, SUITS, type Card } from './card.ts';
 
 /** A fresh, ordered 52-card deck. */
 export function createDeck(): Card[] {

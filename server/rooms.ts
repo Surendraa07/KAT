@@ -3,6 +3,9 @@
 // with plain function calls instead of real connections.
 
 import { SETTINGS } from '../src/settings.ts';
+import type { Card } from '../src/game/card.ts';
+import { createDeck, deal, shuffle } from '../src/game/deck.ts';
+import { readGroups, resolveRound, validateArrangement, type Arrangement } from '../src/game/round.ts';
 import {
   cleanCode,
   cleanName,
@@ -20,6 +23,16 @@ const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 interface Room {
   code: string;
   players: RoomPlayer[]; // in joining order; the host is always players[0]
+  roundNumber: number;
+  round: Round | null; // null between rounds
+}
+
+// The round being played. Only the server ever sees everyone's cards: each player is sent
+// just their own, and the groups are shown to all only once everyone has confirmed.
+interface Round {
+  players: RoomPlayer[]; // who was dealt in; someone who joins mid-round waits for the next one
+  hands: Map<string, Card[]>;
+  arrangements: Map<string, Arrangement>;
 }
 
 export type Send = (playerId: string, message: ServerMessage) => void;
@@ -45,6 +58,10 @@ export class Rooms {
         return this.join(playerId, cleanCode(message.code), cleanName(message.name));
       case 'leave':
         return this.leave(playerId);
+      case 'start':
+        return this.start(playerId);
+      case 'arrange':
+        return this.arrange(playerId, message.groups);
       default:
         this.send(playerId, { type: 'error', message: 'Unknown message.' });
     }
@@ -62,7 +79,7 @@ export class Rooms {
   private create(playerId: string, name: string): void {
     this.leave(playerId); // you can only be in one room at a time
     const code = this.newCode();
-    this.rooms.set(code, { code, players: [] });
+    this.rooms.set(code, { code, players: [], roundNumber: 0, round: null });
     this.addPlayer(code, playerId, name);
   }
 
@@ -98,13 +115,97 @@ export class Rooms {
     }
     // If the host left, the next player in line becomes host.
     room.players.forEach((p, i) => (p.isHost = i === 0));
+
+    const round = room.round;
+    if (round?.hands.has(playerId)) {
+      round.players = round.players.filter((p) => p.id !== playerId);
+      round.hands.delete(playerId);
+      round.arrangements.delete(playerId);
+      if (round.players.length < 2) {
+        room.round = null;
+        this.broadcast(room, { type: 'cancelled', message: 'Too many players left, so the round was stopped.' });
+      } else {
+        this.broadcast(room, { type: 'arranged', ready: [...round.arrangements.keys()] });
+        this.finishIfReady(room); // the player everyone was waiting for may be the one who left
+      }
+    }
     this.broadcastRoom(room);
+  }
+
+  // ---------- Playing a round ----------
+
+  private start(playerId: string): void {
+    const room = this.roomFor(playerId);
+    if (!room) return;
+    if (!room.players[0] || room.players[0].id !== playerId) {
+      return this.send(playerId, { type: 'error', message: 'Only the host can start a round.' });
+    }
+    if (room.round) return this.send(playerId, { type: 'error', message: 'A round is already being played.' });
+    if (room.players.length < 2) {
+      return this.send(playerId, { type: 'error', message: 'You need at least 2 players to start.' });
+    }
+
+    const players = room.players.map((p) => ({ ...p }));
+    const { hands } = deal(shuffle(createDeck(), this.random), players.length);
+    room.roundNumber++;
+    room.round = { players, hands: new Map(players.map((p, i) => [p.id, hands[i]])), arrangements: new Map() };
+    // Each player gets a different message: their own cards and nobody else's.
+    players.forEach((p, i) =>
+      this.send(p.id, { type: 'dealt', round: room.roundNumber, cards: hands[i], players: players.map((q) => ({ ...q })) }),
+    );
+    this.broadcastRoom(room);
+  }
+
+  private arrange(playerId: string, rawGroups: unknown): void {
+    const round = this.roomFor(playerId)?.round;
+    const hand = round?.hands.get(playerId);
+    if (!round || !hand) return this.send(playerId, { type: 'error', message: "You're not in a round right now." });
+    if (round.arrangements.has(playerId)) {
+      return this.send(playerId, { type: 'error', message: 'You have already confirmed your groups.' });
+    }
+    // The client already checks these, but the server is the referee: check again.
+    const groups = readGroups(rawGroups, hand);
+    if (!groups) return this.send(playerId, { type: 'error', message: 'Those are not your cards.' });
+    const problem = validateArrangement(groups);
+    if (problem) return this.send(playerId, { type: 'error', message: problem });
+
+    round.arrangements.set(playerId, groups);
+    const room = this.roomFor(playerId)!;
+    this.broadcast(room, { type: 'arranged', ready: [...round.arrangements.keys()] });
+    this.finishIfReady(room);
+  }
+
+  /** Once everyone in the round has confirmed, decide the result and show all the groups. */
+  private finishIfReady(room: Room): void {
+    const round = room.round;
+    if (!round || round.arrangements.size < round.players.length) return;
+
+    const ids = round.players.map((p) => p.id);
+    const result = resolveRound(ids.map((id) => round.arrangements.get(id)!));
+    const idAt = (pos: number | null) => (pos === null ? null : ids[pos]); // list position -> player id
+    room.round = null;
+    this.broadcast(room, {
+      type: 'reveal',
+      arrangements: ids.map((id) => ({ id, groups: round.arrangements.get(id)! })),
+      showWinners: result.showWinners.map(idAt),
+      winner: idAt(result.winner),
+    });
+    this.broadcastRoom(room);
+  }
+
+  private roomFor(playerId: string): Room | undefined {
+    const code = this.roomOf.get(playerId);
+    return code ? this.rooms.get(code) : undefined;
+  }
+
+  private broadcast(room: Room, message: ServerMessage): void {
+    for (const p of room.players) this.send(p.id, message);
   }
 
   /** Tell everyone in the room who is in it. */
   private broadcastRoom(room: Room): void {
-    const message: ServerMessage = { type: 'room', code: room.code, players: room.players.map((p) => ({ ...p })) };
-    for (const p of room.players) this.send(p.id, message);
+    const players = room.players.map((p) => ({ ...p }));
+    this.broadcast(room, { type: 'room', code: room.code, players, playing: room.round !== null });
   }
 
   private newCode(): string {

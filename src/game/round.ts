@@ -1,5 +1,5 @@
-import type { Card } from './card';
-import { compareGroups } from './hand';
+import type { Card } from './card.ts';
+import { compareGroups } from './hand.ts';
 
 // One player's arrangement: three groups of three cards, strongest first.
 export type Arrangement = Card[][];
@@ -51,4 +51,27 @@ export function resolveRound(arrangements: readonly Arrangement[]): RoundResult 
   let winner: number | null = null;
   if (s2 !== null && (s1 === s2 || s2 === s3)) winner = s2; // show 2 is part of both winning pairs
   return { showWinners, winner };
+}
+
+/**
+ * Check groups that arrived over the network: they must be exactly the player's own 9 cards,
+ * in 3 groups of 3. Returns the groups (built from `hand`'s own card objects), or null.
+ * `raw` is `unknown` because a cheating or broken client could send anything at all.
+ */
+export function readGroups(raw: unknown, hand: readonly Card[]): Arrangement | null {
+  if (!Array.isArray(raw) || raw.length !== 3) return null;
+  const unused = [...hand]; // each card may be used once
+  const groups: Card[][] = [];
+  for (const rawGroup of raw) {
+    if (!Array.isArray(rawGroup) || rawGroup.length !== 3) return null;
+    const group: Card[] = [];
+    for (const rawCard of rawGroup) {
+      const c = rawCard as Partial<Card> | null;
+      const i = unused.findIndex((h) => h.rank === c?.rank && h.suit === c?.suit);
+      if (i < 0) return null; // not one of their cards, or used twice
+      group.push(unused.splice(i, 1)[0]);
+    }
+    groups.push(group);
+  }
+  return groups;
 }

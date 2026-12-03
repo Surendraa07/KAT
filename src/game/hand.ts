@@ -1,4 +1,4 @@
-import { cardLabel, type Card } from './card';
+import { cardLabel, type Card } from './card.ts';
 
 // Hand types, best first. The numbers are used for comparing: bigger wins.
 export const HAND_TYPES = {

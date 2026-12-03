@@ -7,7 +7,7 @@ import { sounds } from '../ui/sound';
 
 // The "Play online" screen. Two views:
 //   1. Enter: type your name, then create a room or join one by its code.
-//   2. In a room: see the room code to share and who has joined.
+//   2. In a room: see the room code to share and who has joined. The host starts the game.
 // The server decides who is in which room; this screen just shows what it says.
 
 const TEXT = { fontFamily: 'Arial', color: '#ffffff' };
@@ -19,6 +19,7 @@ export class LobbyScene extends Phaser.Scene {
   private connection: Connection | null = null;
   private stopListening: (() => void)[] = [];
   private myId = '';
+  private handedOff = false; // true once the table screen has taken over the connection
 
   private enterView!: Phaser.GameObjects.Container;
   private roomView!: Phaser.GameObjects.Container;
@@ -29,6 +30,8 @@ export class LobbyScene extends Phaser.Scene {
   private statusText!: Phaser.GameObjects.Text;
   private codeText!: Phaser.GameObjects.Text;
   private playersText!: Phaser.GameObjects.Text;
+  private startButton!: Button;
+  private leaveButton!: Button;
 
   constructor() {
     super('LobbyScene');
@@ -36,6 +39,7 @@ export class LobbyScene extends Phaser.Scene {
 
   create(): void {
     const { width, height } = this.scale;
+    this.handedOff = false; // Phaser reuses the scene object, so reset it every time
     this.add.text(width / 2, 70, 'PLAY ONLINE', { ...TEXT, fontSize: '56px', color: '#ffd166' }).setOrigin(0.5);
     this.statusText = this.add.text(width / 2, height - 110, '', { ...TEXT, fontSize: '20px' }).setOrigin(0.5);
     makeButton(this, 70, height - 30, 'Back', () => this.scene.start('TitleScene'), 110);
@@ -81,9 +85,10 @@ export class LobbyScene extends Phaser.Scene {
     const label = this.add.text(width / 2, 170, 'Room code - tell your friends:', { ...TEXT, fontSize: '22px' });
     this.codeText = this.add.text(width / 2, 230, '', { ...TEXT, fontSize: '64px', color: '#ffd166' });
     this.playersText = this.add.text(width / 2, 320, '', { ...TEXT, fontSize: '26px', align: 'center', lineSpacing: 10 });
-    const leave = makeButton(this, width / 2, 560, 'Leave room', () => this.leaveRoom(), 240);
+    this.startButton = makeButton(this, width / 2 - 135, 560, 'Start game', () => this.connection?.send({ type: 'start' }), 240);
+    const leave = (this.leaveButton = makeButton(this, width / 2 + 135, 560, 'Leave room', () => this.leaveRoom(), 240));
     [label, this.codeText, this.playersText].forEach((t) => t.setOrigin(0.5, 0));
-    this.roomView = this.add.container(0, 0, [label, this.codeText, this.playersText, leave.container]);
+    this.roomView = this.add.container(0, 0, [label, this.codeText, this.playersText, this.startButton.container, leave.container]);
   }
 
   private showView(view: 'enter' | 'room'): void {
@@ -145,10 +150,15 @@ export class LobbyScene extends Phaser.Scene {
         this.myId = message.you;
         this.codeText.setText(message.code);
         this.showView('room');
-        this.setStatus('Starting a game together comes in the next milestone.');
         break;
       case 'room':
-        this.showPlayers(message.players);
+        this.showPlayers(message.players, message.playing);
+        break;
+      case 'dealt':
+        // The game has begun: hand the open connection over to the table screen.
+        this.handedOff = true;
+        this.stopListening.forEach((stop) => stop());
+        this.scene.start('OnlineGameScene', { connection: this.connection, myId: this.myId, dealt: message });
         break;
       case 'error':
         sounds.error();
@@ -157,7 +167,16 @@ export class LobbyScene extends Phaser.Scene {
     }
   }
 
-  private showPlayers(players: RoomPlayer[]): void {
+  private showPlayers(players: RoomPlayer[], playing: boolean): void {
+    const amHost = players.some((p) => p.id === this.myId && p.isHost);
+    this.startButton.container.setVisible(amHost);
+    // Only the host has a Start button; everyone else gets Leave in the middle on its own.
+    this.leaveButton.container.x = this.scale.width / 2 + (amHost ? 135 : 0);
+    this.startButton.setEnabled(players.length >= 2 && !playing);
+    if (playing) this.setStatus("A round is being played. You'll be dealt in to the next one.");
+    else if (amHost) this.setStatus(players.length >= 2 ? 'Press Start game when everyone is here.' : 'Waiting for friends to join...');
+    else this.setStatus('Waiting for the host to start the game...');
+
     const lines = players.map((p) => {
       const tags = [p.isHost ? 'host' : '', p.id === this.myId ? 'you' : ''].filter(Boolean);
       return tags.length ? `${p.name}  (${tags.join(', ')})` : p.name;
@@ -167,7 +186,8 @@ export class LobbyScene extends Phaser.Scene {
 
   private disconnect(): void {
     this.stopListening.forEach((stop) => stop());
-    this.connection?.close();
+    if (!this.handedOff) this.connection?.close(); // the table screen owns it now
+
     this.connection = null;
   }
 
