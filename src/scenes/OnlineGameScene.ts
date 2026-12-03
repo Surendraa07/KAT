@@ -7,6 +7,7 @@ import type { RoomPlayer, ServerMessage } from '../net/protocol';
 import { CARD_H, CARD_W, CardView } from '../ui/CardView';
 import { makeButton, type Button } from '../ui/button';
 import { sounds } from '../ui/sound';
+import { MOVE_MS, SHOW_MS, opponentCardLayout, playShow } from '../ui/showAnimation';
 
 // The online table. It looks like the offline one, but this screen decides nothing:
 //   server deals -> we arrange -> we send our groups -> server reveals everyone's groups.
@@ -21,8 +22,6 @@ export interface OnlineGameData {
 }
 
 const TEXT = { fontFamily: 'Arial', color: '#ffffff' };
-const OPP_SCALE = 0.55; // opponents' cards are drawn smaller
-const OPP_OVERLAP = 20;
 const OPP_CARDS_Y = 100;
 const MY_Y = 515;
 const GROUP_GAP = 50;
@@ -63,7 +62,7 @@ export class OnlineGameScene extends Phaser.Scene {
 
   create(): void {
     const { width } = this.scale;
-    this.roundLayer = this.add.container(0, 0);
+    this.roundLayer = this.add.container(0, 0).setDepth(1); // cards above texts
     this.infoText = this.add.text(width / 2, 238, '', { ...TEXT, fontSize: '20px', align: 'center' }).setOrigin(0.5);
     this.showTexts = [0, 1, 2].map((i) =>
       this.add.text(width / 2, 275 + i * 26, '', { ...TEXT, fontSize: '18px' }).setOrigin(0.5),
@@ -182,10 +181,11 @@ export class OnlineGameScene extends Phaser.Scene {
     const groupsOf = new Map(message.arrangements.map((a) => [a.id, a.groups]));
 
     message.showWinners.forEach((winner, show) => {
-      this.time.delayedCall(700 + show * 1400, () => this.revealShow(show, winner, groupsOf));
+      this.time.delayedCall(700 + show * SHOW_MS, () => this.revealShow(show, winner, groupsOf));
     });
 
-    this.time.delayedCall(700 + 3 * 1400, () => {
+    this.time.delayedCall(700 + 3 * SHOW_MS, () => {
+      message.showWinners.forEach((winner, show) => this.writeShowResult(show, winner, groupsOf));
       if (message.winner === null) {
         sounds.kitti();
         this.setInfo('KITTI! Nobody won two shows in a row.');
@@ -198,35 +198,42 @@ export class OnlineGameScene extends Phaser.Scene {
     });
   }
 
+  /** Everyone's group for this show flies to the middle, then to the winner (see showAnimation.ts). */
   private revealShow(show: number, winner: string | null, groupsOf: Map<string, Card[][]>): void {
-    sounds.flip();
-    // Turn every opponent's group for this show face up.
-    for (const [id, views] of this.oppViews) {
-      const group = groupsOf.get(id);
-      if (!group) continue; // they left before the reveal
-      views[show].forEach((old, k) => {
-        const view = new CardView(this, old.x, old.y, group[show][k], OPP_SCALE);
-        this.roundLayer.add(view);
-        old.destroy();
-        views[show][k] = view;
-      });
-      const label = this.add.text(this.oppGroupX(id, show), 150, handName(group[show]), { ...TEXT, fontSize: '13px' });
-      this.roundLayer.add(label.setOrigin(0.5));
-    }
+    const entries = [...groupsOf].flatMap(([id, groups]) => {
+      const views = id === this.myId ? this.myViews.slice(show * 3, show * 3 + 3) : this.oppViews.get(id)?.[show];
+      return views ? [{ views, cards: groups[show], name: this.displayName(id), isWinner: id === winner }] : [];
+    });
+    playShow(this, this.roundLayer, entries, winner === null ? null : this.pileSpot(winner, show));
+    this.tweens.add({ targets: this.myLabels[show], alpha: 0, duration: 300 }); // its cards have left
 
+    this.time.delayedCall(MOVE_MS, () => {
+      this.setInfo(
+        winner === null
+          ? `Show ${show + 1}: tie for the best group - show voided`
+          : `Show ${show + 1}: ${this.displayName(winner)} - ${describeGroup(groupsOf.get(winner)![show])}`,
+      );
+    });
+  }
+
+  private writeShowResult(show: number, winner: string | null, groupsOf: Map<string, Card[][]>): void {
     const prefix = `Show ${show + 1}: `;
     if (winner === null) {
       this.showTexts[show].setText(prefix + 'tie for best group - show voided').setColor('#bbbbbb');
-      return;
+    } else {
+      const group = groupsOf.get(winner)![show];
+      this.showTexts[show].setText(`${prefix}${this.displayName(winner)} - ${describeGroup(group)}`).setColor('#ffd166');
     }
-    sounds.showWin();
-    const name = winner === this.myId ? 'You' : this.nameOf(winner);
-    this.showTexts[show].setText(`${prefix}${name} - ${describeGroup(groupsOf.get(winner)![show])}`).setColor('#ffd166');
+  }
 
-    const views = winner === this.myId ? this.myViews.slice(show * 3, show * 3 + 3) : this.oppViews.get(winner)?.[show];
-    if (!views) return;
-    views.forEach((v) => v.setHighlight(true));
-    this.tweens.add({ targets: views, y: '-=10', duration: 150, yoyo: true });
+  private displayName(id: string): string {
+    return id === this.myId ? 'You' : this.nameOf(id);
+  }
+
+  /** Where the cards a player wins are piled: right of my cards, or under an opponent's cards. */
+  private pileSpot(id: string, show: number): { x: number; y: number } {
+    if (id === this.myId) return { x: this.scale.width - 110 + show * 12, y: MY_Y };
+    return { x: this.oppSlotX(id) - 12 + show * 12, y: 168 };
   }
 
   /** Between rounds only the host can deal the next one. */
@@ -299,8 +306,13 @@ export class OnlineGameScene extends Phaser.Scene {
     return (this.scale.width * (seat + 0.5)) / opps.length;
   }
 
+  private get oppLayout() {
+    return opponentCardLayout(this.opponents.length);
+  }
+
   private oppGroupX(id: string, group: number): number {
-    const groupW = CARD_W * OPP_SCALE + 2 * OPP_OVERLAP;
+    const { scale, overlap } = this.oppLayout;
+    const groupW = CARD_W * scale + 2 * overlap;
     return this.oppSlotX(id) + (group - 1) * (groupW + 12);
   }
 
@@ -315,7 +327,8 @@ export class OnlineGameScene extends Phaser.Scene {
 
       const groups = [0, 1, 2].map((g) =>
         [0, 1, 2].map((k) => {
-          const view = new CardView(this, this.oppGroupX(p.id, g) + (k - 1) * OPP_OVERLAP, OPP_CARDS_Y, null, OPP_SCALE);
+          const { scale, overlap } = this.oppLayout;
+          const view = new CardView(this, this.oppGroupX(p.id, g) + (k - 1) * overlap, OPP_CARDS_Y, null, scale);
           this.roundLayer.add(view);
           return view;
         }),

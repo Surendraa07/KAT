@@ -18,6 +18,7 @@ import {
 import { CARD_H, CARD_W, CardView } from '../ui/CardView';
 import { makeButton, type Button } from '../ui/button';
 import { sounds } from '../ui/sound';
+import { MOVE_MS, SHOW_MS, opponentCardLayout, playShow } from '../ui/showAnimation';
 
 // The table screen. One round goes:
 //   ante -> deal (animated) -> human arranges (bots arrange instantly) -> reveal shows 1-3 -> payout
@@ -26,8 +27,6 @@ import { sounds } from '../ui/sound';
 type Phase = 'dealing' | 'arranging' | 'revealing' | 'roundOver';
 
 const TEXT = { fontFamily: 'Arial', color: '#ffffff' };
-const BOT_SCALE = 0.55;
-const BOT_OVERLAP = 20; // each bot card is shifted this far right of the one before
 const HUMAN_Y = 515;
 const BOT_CARDS_Y = 100;
 const GROUP_GAP = 50;
@@ -71,12 +70,13 @@ export class GameScene extends Phaser.Scene {
 
   create(): void {
     const { width } = this.scale;
-    this.roundLayer = this.add.container(0, 0);
+    // depth 1: cards are drawn above the texts, so cards passing through the middle cover them.
+    this.roundLayer = this.add.container(0, 0).setDepth(1);
 
     // Name + balance for each bot along the top, and for the human above their cards.
     this.playerTexts = this.table.players.map((p, i) =>
       p.isHuman
-        ? this.add.text(width / 2, 392, '', { ...TEXT, fontSize: '22px' }).setOrigin(0.5)
+        ? this.add.text(width / 2, HUMAN_Y + CARD_H / 2 + 27, '', { ...TEXT, fontSize: '20px' }).setOrigin(0.5) // under your cards, out of the reveal's way
         : this.add.text(this.botSlotX(i), 28, '', { ...TEXT, fontSize: '20px' }).setOrigin(0.5),
     );
 
@@ -223,13 +223,13 @@ export class GameScene extends Phaser.Scene {
     const result = resolveRound(players.map((p) => this.arrangements.get(p)!));
     this.infoText.setText('Revealing...');
 
-    result.showWinners.forEach((winnerPos, show) => {
-      this.time.delayedCall(700 + show * 1400, () => {
-        this.revealShow(show, winnerPos === null ? null : players[winnerPos]);
-      });
+    const showWinners = result.showWinners.map((pos) => (pos === null ? null : players[pos]));
+    showWinners.forEach((winner, show) => {
+      this.time.delayedCall(700 + show * SHOW_MS, () => this.revealShow(show, winner));
     });
 
-    this.time.delayedCall(700 + 3 * 1400, () => {
+    this.time.delayedCall(700 + 3 * SHOW_MS, () => {
+      showWinners.forEach((winner, show) => this.writeShowResult(show, winner)); // the summary of all 3 shows
       const winner = result.winner === null ? null : players[result.winner];
       const won = payout(this.table, winner);
       saveBalance(this.human.balance);
@@ -247,39 +247,44 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  /** Everyone's group for this show flies to the middle, then to the winner (see showAnimation.ts). */
   private revealShow(show: number, winner: number | null): void {
-    sounds.flip();
-    // Flip every bot's group for this show face up.
-    for (const player of this.inRound) {
-      if (player === 0) continue;
-      const group = this.arrangements.get(player)![show];
-      const views = this.botViews.get(player)![show];
-      views.forEach((old, k) => {
-        const view = new CardView(this, old.x, old.y, group[k], BOT_SCALE);
-        this.roundLayer.add(view);
-        old.destroy();
-        views[k] = view;
-      });
-      this.roundLayer.add(
-        this.add
-          .text(this.botGroupCenterX(player, show), 150, handName(group), { ...TEXT, fontSize: '13px' })
-          .setOrigin(0.5),
-      );
-    }
+    const entries = this.inRound.map((player) => ({
+      views: player === 0 ? this.humanViews.slice(show * 3, show * 3 + 3) : this.botViews.get(player)![show],
+      cards: this.arrangements.get(player)![show],
+      name: this.nameOf(player),
+      isWinner: player === winner,
+    }));
+    playShow(this, this.roundLayer, entries, winner === null ? null : this.pileSpot(winner, show));
+    this.tweens.add({ targets: this.humanLabels[show], alpha: 0, duration: 300 }); // its cards have left
 
+    this.time.delayedCall(MOVE_MS, () => {
+      this.infoText.setText(
+        winner === null
+          ? `Show ${show + 1}: tie for the best group - show voided`
+          : `Show ${show + 1}: ${this.nameOf(winner)} - ${describeGroup(this.arrangements.get(winner)![show])}`,
+      );
+    });
+  }
+
+  private writeShowResult(show: number, winner: number | null): void {
     const label = `Show ${show + 1}: `;
     if (winner === null) {
       this.showTexts[show].setText(label + 'tie for best group - show voided').setColor('#bbbbbb');
-      return;
+    } else {
+      const group = this.arrangements.get(winner)![show];
+      this.showTexts[show].setText(`${label}${this.nameOf(winner)} - ${describeGroup(group)}`).setColor('#ffd166');
     }
-    sounds.showWin();
-    const name = winner === 0 ? 'You' : this.table.players[winner].name;
-    const group = this.arrangements.get(winner)![show];
-    this.showTexts[show].setText(`${label}${name} - ${describeGroup(group)}`).setColor('#ffd166');
+  }
 
-    const views = winner === 0 ? this.humanViews.slice(show * 3, show * 3 + 3) : this.botViews.get(winner)![show];
-    views.forEach((v) => v.setHighlight(true));
-    this.tweens.add({ targets: views, y: '-=10', duration: 150, yoyo: true });
+  private nameOf(player: number): string {
+    return player === 0 ? 'You' : this.table.players[player].name;
+  }
+
+  /** Where the cards a player wins are piled: right of your cards, or under a bot's cards. */
+  private pileSpot(player: number, show: number): { x: number; y: number } {
+    if (player === 0) return { x: this.scale.width - 110 + show * 12, y: HUMAN_Y };
+    return { x: this.botSlotX(player) - 12 + show * 12, y: 168 };
   }
 
   private next(): void {
@@ -328,8 +333,13 @@ export class GameScene extends Phaser.Scene {
     return (this.scale.width * (player - 0.5)) / bots;
   }
 
+  private get botLayout() {
+    return opponentCardLayout(this.table.players.length - 1);
+  }
+
   private botGroupCenterX(player: number, group: number): number {
-    const groupW = CARD_W * BOT_SCALE + 2 * BOT_OVERLAP;
+    const { scale, overlap } = this.botLayout;
+    const groupW = CARD_W * scale + 2 * overlap;
     return this.botSlotX(player) + (group - 1) * (groupW + 12);
   }
 
@@ -345,7 +355,8 @@ export class GameScene extends Phaser.Scene {
       }
       const groups = [0, 1, 2].map((g) =>
         [0, 1, 2].map((k) => {
-          const view = new CardView(this, this.botGroupCenterX(player, g) + (k - 1) * BOT_OVERLAP, BOT_CARDS_Y, null, BOT_SCALE);
+          const { scale, overlap } = this.botLayout;
+          const view = new CardView(this, this.botGroupCenterX(player, g) + (k - 1) * overlap, BOT_CARDS_Y, null, scale);
           this.roundLayer.add(view);
           return view;
         }),
