@@ -21,6 +21,7 @@ export function beep(frequency = 440, ms = 90, volume = 0.05): void {
 }
 
 export const sounds = {
+  deal: () => beep(950, 25, 0.02), // short, quiet tick for each card dealt
   select: () => beep(660, 60),
   swap: () => beep(520, 80),
   error: () => beep(160, 200),

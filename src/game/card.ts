@@ -26,5 +26,6 @@ const SUIT_SYMBOLS: Record<Suit, string> = {
 /** Human-readable name, e.g. "A♠" or "10♥". */
 export function cardLabel(card: Card): string {
   const rank = RANK_LABELS[card.rank] ?? String(card.rank);
-  return rank + SUIT_SYMBOLS[card.suit];
+    return rank + SUIT_SYMBOLS[card.suit];
+   // return SUIT_SYMBOLS[card.suit] + rank;
 }

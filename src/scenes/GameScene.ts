@@ -20,10 +20,10 @@ import { makeButton, type Button } from '../ui/button';
 import { sounds } from '../ui/sound';
 
 // The table screen. One round goes:
-//   ante -> deal -> human arranges (bots arrange instantly) -> reveal shows 1-3 -> payout
+//   ante -> deal (animated) -> human arranges (bots arrange instantly) -> reveal shows 1-3 -> payout
 // All the rules come from src/game/; this file only draws things and reacts to clicks.
 
-type Phase = 'arranging' | 'revealing' | 'roundOver';
+type Phase = 'dealing' | 'arranging' | 'revealing' | 'roundOver';
 
 const TEXT = { fontFamily: 'Arial', color: '#ffffff' };
 const BOT_SCALE = 0.55;
@@ -31,6 +31,10 @@ const BOT_OVERLAP = 20; // each bot card is shifted this far right of the one be
 const HUMAN_Y = 515;
 const BOT_CARDS_Y = 100;
 const GROUP_GAP = 50;
+const DECK_X = 110; // where the face-down deck sits while dealing
+const DECK_Y = 290;
+const DEAL_STEP = 45; // ms between one card leaving the deck and the next
+const DEAL_FLIGHT = 220; // ms each card takes to fly to its place
 
 export class GameScene extends Phaser.Scene {
   private table!: Table;
@@ -116,15 +120,81 @@ export class GameScene extends Phaser.Scene {
     this.roundLayer.removeAll(true); // true = destroy the old cards too
     this.botViews.clear();
     this.showTexts.forEach((t) => t.setText(''));
+    this.humanViews = [];
+    this.humanLabels = [];
     this.drawBots();
-    this.drawHuman();
     this.updateHud();
 
+    this.infoText.setText(`Round ${this.roundNumber}: everyone antes ${SETTINGS.ante}.\nDealing...`);
+    this.setPhase('dealing');
+    this.animateDeal(() => {
+      this.drawHuman();
+      this.flipHumanCards();
+      this.showArrangeHint();
+      this.setPhase('arranging');
+    });
+  }
+
+  /** The instructions shown while arranging. Also replaces an old error once the cards change. */
+  private showArrangeHint(): void {
     this.infoText.setText(
       `Round ${this.roundNumber}: everyone antes ${SETTINGS.ante}.\n` +
         'Click two cards to swap them. Strongest group on the left.',
     );
-    this.setPhase('arranging');
+  }
+
+  /**
+   * Fly face-down cards from the deck to every player, one card each in turn, like a real
+   * dealer. The cards are created in their final places first; we remember each place,
+   * move the card to the deck, and let a tween slide it back. Calls `done` when finished.
+   */
+  private animateDeal(done: () => void): void {
+    const pile = [0, 1, 2].map((i) => new CardView(this, DECK_X - i * 2, DECK_Y - i * 2, null));
+    // The human's cards fly face down too; their real, face-up cards are drawn afterwards.
+    const humanBacks = this.humanCards.map((_, i) => new CardView(this, this.humanCardX(i), HUMAN_Y, null));
+    this.roundLayer.add([...pile, ...humanBacks]);
+
+    // Dealing order: card 1 to everyone, then card 2 to everyone, ... up to card 9.
+    const flights: CardView[] = [];
+    for (let k = 0; k < SETTINGS.cardsPerPlayer; k++) {
+      for (const player of this.inRound) {
+        flights.push(player === 0 ? humanBacks[k] : this.botViews.get(player)![Math.floor(k / 3)][k % 3]);
+      }
+    }
+
+    flights.forEach((view, n) => {
+      const { x, y, scale } = view; // the final place and size
+      view.setPosition(DECK_X, DECK_Y).setScale(1).setVisible(false);
+      this.tweens.add({
+        targets: view,
+        x,
+        y,
+        scale,
+        delay: n * DEAL_STEP, // each card starts a little after the one before
+        duration: DEAL_FLIGHT,
+        ease: 'Cubic.easeOut', // fast at first, gentle landing
+        onStart: () => {
+          view.setVisible(true);
+          this.roundLayer.bringToTop(view); // the flying card passes over cards already dealt
+          sounds.deal();
+        },
+      });
+    });
+
+    this.time.delayedCall(flights.length * DEAL_STEP + DEAL_FLIGHT, () => {
+      pile.forEach((v) => v.destroy());
+      humanBacks.forEach((v) => v.destroy());
+      done();
+    });
+  }
+
+  /** Turn the human's cards face up: squash each card to zero width, then grow it back. */
+  private flipHumanCards(): void {
+    sounds.flip();
+    this.humanViews.forEach((view, i) => {
+      view.scaleX = 0;
+      this.tweens.add({ targets: view, scaleX: 1, duration: 160, delay: i * 30, ease: 'Sine.easeOut' });
+    });
   }
 
   private setPhase(phase: Phase): void {
@@ -238,6 +308,7 @@ export class GameScene extends Phaser.Scene {
       [cards[this.selected], cards[index]] = [cards[index], cards[this.selected]];
       this.selected = null;
       this.drawHuman();
+      this.showArrangeHint();
     }
   }
 
@@ -254,6 +325,7 @@ export class GameScene extends Phaser.Scene {
     this.humanCards = botArrange(this.humanCards, this.inRound.length - 1).flat();
     this.selected = null;
     this.drawHuman();
+    this.showArrangeHint();
   }
 
   // ---------- Drawing ----------

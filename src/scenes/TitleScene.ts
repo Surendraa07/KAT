@@ -54,11 +54,17 @@ export class TitleScene extends Phaser.Scene {
     const play = makeButton(this, width / 2, 490, 'Play', () => this.scene.start('GameScene', { botCount: this.botCount }));
     play.setEnabled(canPlay);
 
+    // Only offer online play where there's a server to talk to: while developing
+    // (`npm run dev`), or once the published game is given a server address (milestone 16).
+    if (import.meta.env.DEV || import.meta.env.VITE_SERVER_URL) {
+      makeButton(this, width / 2, 555, 'Play online', () => this.scene.start('LobbyScene'));
+    }
+
     if (!canPlay) {
       makeButton(
         this,
         width / 2,
-        560,
+        625,
         `Reset coins to ${SETTINGS.startingBalance}`,
         () => {
           saveBalance(SETTINGS.startingBalance);

@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { TitleScene } from './scenes/TitleScene';
 import { GameScene } from './scenes/GameScene';
 import { GameOverScene } from './scenes/GameOverScene';
+import { LobbyScene } from './scenes/LobbyScene';
 
 // The Game object owns the canvas and runs the game loop
 
@@ -15,5 +16,6 @@ new Phaser.Game({
     mode: Phaser.Scale.FIT, // shrink/grow to fit the window, keeping 16:9
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
-  scene: [TitleScene, GameScene, GameOverScene], // the first scene in the list starts automatically
+  dom: { createContainer: true }, // lets scenes place real HTML elements (text boxes) over the canvas
+  scene: [TitleScene, GameScene, GameOverScene, LobbyScene], // the first scene in the list starts automatically
 });
