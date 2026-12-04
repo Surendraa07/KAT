@@ -19,7 +19,7 @@ describe('rooms', () => {
     const { rooms, inbox, roomFor } = setup();
     rooms.handle('a', { type: 'create', name: 'Asha' });
     expect(inbox.get('a')![0]).toEqual({ type: 'joined', code: 'AAAA', you: 'a' });
-    expect(roomFor('a')!.players).toEqual([{ id: 'a', name: 'Asha', isHost: true }]);
+    expect(roomFor('a')!.players).toEqual([{ id: 'a', name: 'Asha', isHost: true, balance: 500 }]);
   });
 
   it('lets a friend join by code, in any letter case, and tells everyone', () => {
@@ -62,7 +62,7 @@ describe('rooms', () => {
     rooms.handle('a', { type: 'create', name: 'Asha' });
     rooms.handle('b', { type: 'join', code: 'AAAA', name: 'Bikash' });
     rooms.disconnect('a');
-    expect(roomFor('b')!.players).toEqual([{ id: 'b', name: 'Bikash', isHost: true }]);
+    expect(roomFor('b')!.players).toEqual([{ id: 'b', name: 'Bikash', isHost: true, balance: 500 }]);
     rooms.handle('b', { type: 'leave' });
     expect(rooms.roomCount()).toBe(0);
   });

@@ -181,7 +181,8 @@ export class LobbyScene extends Phaser.Scene {
 
     const lines = players.map((p) => {
       const tags = [p.isHost ? 'host' : '', p.id === this.myId ? 'you' : ''].filter(Boolean);
-      return tags.length ? `${p.name}  (${tags.join(', ')})` : p.name;
+      const name = `${p.name} - ${p.balance} coins`;
+      return tags.length ? `${name}  (${tags.join(', ')})` : name;
     });
     this.playersText.setText([`Players ${players.length}/${SETTINGS.maxBots + 1}`, '', ...lines]);
   }

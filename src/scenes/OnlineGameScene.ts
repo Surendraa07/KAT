@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { SETTINGS } from '../settings';
 import type { Card } from '../game/card';
 import { describeGroup, handName } from '../game/hand';
 import { sortGroups, toGroups, validateArrangement } from '../game/round';
@@ -15,6 +16,7 @@ import { MOVE_MS, SHOW_MS, opponentCardLayout, playShow } from '../ui/showAnimat
 // We only ever know our own cards until the server's 'reveal' message.
 
 type Phase = 'arranging' | 'waiting' | 'revealing' | 'roundOver';
+type RoomMessage = Extract<ServerMessage, { type: 'room' }>;
 
 export interface OnlineGameData {
   connection: Connection;
@@ -35,6 +37,17 @@ export class OnlineGameScene extends Phaser.Scene {
 
   private roundNumber = 0;
   private players: RoomPlayer[] = []; // everyone in this round, in seat order
+  private roomPlayers: RoomPlayer[] = []; // everyone in the room, including anyone sitting out
+
+  // Coins. The server keeps the real numbers; these are just what we show.
+  private balances = new Map<string, number>();
+  private pot = 0;
+  // The server sends new balances as soon as a round is decided, but we only show them
+  // once the reveal animation has finished, so the result isn't given away early.
+  private pendingRoom: RoomMessage | null = null;
+  private gameOver = false;
+  private sittingOut = false;
+  private resultText = '';
   private isHost = false;
   private myCards: Card[] = [];
   private selected: number | null = null;
@@ -44,6 +57,9 @@ export class OnlineGameScene extends Phaser.Scene {
   private myLabels: Phaser.GameObjects.Text[] = [];
   private oppViews = new Map<string, CardView[][]>(); // player id -> [group][card]
   private oppStatus = new Map<string, Phaser.GameObjects.Text>();
+  private oppNames = new Map<string, Phaser.GameObjects.Text>();
+  private potText!: Phaser.GameObjects.Text;
+  private myCoinsText!: Phaser.GameObjects.Text;
   private infoText!: Phaser.GameObjects.Text;
   private showTexts: Phaser.GameObjects.Text[] = [];
   private confirmButton!: Button;
@@ -62,11 +78,19 @@ export class OnlineGameScene extends Phaser.Scene {
     this.players = data.dealt.players;
     this.myCards = data.dealt.cards;
     this.seconds = data.dealt.seconds;
+    this.pot = data.dealt.pot;
+    this.balances = new Map(data.dealt.players.map((p) => [p.id, p.balance]));
+    this.roomPlayers = data.dealt.players;
+    this.pendingRoom = null;
+    this.gameOver = false;
+    this.sittingOut = false;
   }
 
   create(): void {
     const { width } = this.scale;
     this.roundLayer = this.add.container(0, 0).setDepth(1); // cards above texts
+    this.potText = this.add.text(width / 2, 200, '', { ...TEXT, fontSize: '26px', color: '#ffd166' }).setOrigin(0.5);
+    this.myCoinsText = this.add.text(width / 2, MY_Y + CARD_H / 2 + 27, '', { ...TEXT, fontSize: '20px' }).setOrigin(0.5);
     this.infoText = this.add.text(width / 2, 238, '', { ...TEXT, fontSize: '20px', align: 'center' }).setOrigin(0.5);
     this.showTexts = [0, 1, 2].map((i) =>
       this.add.text(width / 2, 275 + i * 26, '', { ...TEXT, fontSize: '18px' }).setOrigin(0.5),
@@ -102,12 +126,23 @@ export class OnlineGameScene extends Phaser.Scene {
         this.players = message.players;
         this.myCards = message.cards;
         this.seconds = message.seconds;
+        this.pot = message.pot;
+        message.players.forEach((p) => this.balances.set(p.id, p.balance));
+        this.gameOver = false;
+        this.sittingOut = false;
         this.startRound();
         break;
       case 'room':
+        this.roomPlayers = message.players;
         // The host can change if the old host leaves.
         this.isHost = message.players.some((p) => p.id === this.myId && p.isHost);
-        if (this.phase === 'roundOver') this.showNextHint();
+        if (this.phase === 'revealing') {
+          this.pendingRoom = message; // show it when the reveal has finished
+          break;
+        }
+        this.applyRoom(message);
+        if (message.playing && !message.inRound.includes(this.myId)) this.sitOut();
+        else if (this.phase === 'roundOver') this.showNextHint();
         break;
       case 'arranged':
         this.showReady(message.ready);
@@ -143,12 +178,15 @@ export class OnlineGameScene extends Phaser.Scene {
     this.roundLayer.removeAll(true);
     this.oppViews.clear();
     this.oppStatus.clear();
+    this.oppNames.clear();
+    this.resultText = '';
     this.myViews = [];
     this.myLabels = [];
     this.showTexts.forEach((t) => t.setText(''));
 
     this.drawOpponents();
     this.drawMine();
+    this.updateHud();
     sounds.flip();
     this.showArrangeHint();
     this.setPhase('arranging');
@@ -193,6 +231,14 @@ export class OnlineGameScene extends Phaser.Scene {
 
   private reveal(message: Extract<ServerMessage, { type: 'reveal' }>): void {
     this.countdown.stop(); // everyone is ready (or time ran out)
+    this.gameOver = message.gameOver;
+    if (!message.arrangements.some((a) => a.id === this.myId)) {
+      // We sat this round out: no cards on our table to animate, so just show the results.
+      const groupsOf = new Map(message.arrangements.map((a) => [a.id, a.groups]));
+      message.showWinners.forEach((winner, show) => this.writeShowResult(show, winner, groupsOf));
+      this.finishReveal(message);
+      return;
+    }
     this.setPhase('revealing');
     this.setInfo('Revealing...');
     this.oppStatus.forEach((t) => t.setText(''));
@@ -204,16 +250,57 @@ export class OnlineGameScene extends Phaser.Scene {
 
     this.time.delayedCall(700 + 3 * SHOW_MS, () => {
       message.showWinners.forEach((winner, show) => this.writeShowResult(show, winner, groupsOf));
-      if (message.winner === null) {
-        sounds.kitti();
-        this.setInfo('KITTI! Nobody won two shows in a row.');
-      } else {
-        sounds.roundWin();
-        this.setInfo(message.winner === this.myId ? 'You win the round!' : `${this.nameOf(message.winner)} wins the round!`);
-      }
-      this.setPhase('roundOver');
-      this.showNextHint();
+      this.finishReveal(message);
     });
+  }
+
+  /** After the reveal: say who won the pot, then show everyone's new coins. */
+  private finishReveal(message: Extract<ServerMessage, { type: 'reveal' }>): void {
+    if (message.winner === null) {
+      sounds.kitti();
+      this.resultText = `KITTI! Nobody won two shows in a row. The pot of ${message.pot} carries over.`;
+    } else {
+      sounds.roundWin();
+      const who = message.winner === this.myId ? 'You win' : `${this.nameOf(message.winner)} wins`;
+      this.resultText = `${who} the pot of ${message.pot} coins!`;
+    }
+    if (this.pendingRoom) this.applyRoom(this.pendingRoom);
+    this.pendingRoom = null;
+    this.setPhase('roundOver');
+    this.showNextHint();
+  }
+
+  /** Take the coins and pot from a 'room' message and show them. */
+  private applyRoom(message: RoomMessage): void {
+    message.players.forEach((p) => this.balances.set(p.id, p.balance));
+    this.pot = message.pot;
+    this.updateHud();
+  }
+
+  /** A round started without us: we couldn't pay the ante. Clear the table and watch. */
+  private sitOut(): void {
+    if (this.sittingOut) return;
+    this.sittingOut = true;
+    this.countdown.stop();
+    this.time.removeAllEvents();
+    this.tweens.killAll();
+    this.roundLayer.removeAll(true);
+    this.oppNames.clear();
+    this.showTexts.forEach((t) => t.setText(''));
+    this.setPhase('roundOver');
+    this.nextButton.container.setVisible(false);
+    this.updateHud();
+    this.setInfo(`You don't have ${SETTINGS.ante} coins for the ante, so you're sitting out.\nWatching until the game ends.`);
+  }
+
+  private updateHud(): void {
+    for (const [id, text] of this.oppNames) {
+      const p = this.players.find((q) => q.id === id)!;
+      text.setText(`${p.name}${p.isHost ? ' (host)' : ''}: ${this.balances.get(id) ?? 0} coins`);
+    }
+    const mine = this.balances.get(this.myId) ?? 0;
+    this.myCoinsText.setText(`You: ${mine} coins${this.sittingOut ? ' (sitting out)' : ''}`);
+    this.potText.setText(`Pot: ${this.pot}`);
   }
 
   /** Everyone's group for this show flies to the middle, then to the winner (see showAnimation.ts). */
@@ -254,12 +341,20 @@ export class OnlineGameScene extends Phaser.Scene {
     return { x: this.oppSlotX(id) - 12 + show * 12, y: 168 };
   }
 
-  /** Between rounds only the host can deal the next one. */
+  /** Between rounds only the host can deal the next one (or a new game, once the game is over). */
   private showNextHint(): void {
     this.nextButton.container.setVisible(this.isHost);
-    const hint = this.isHost ? 'Press Next round when everyone is ready.' : 'Waiting for the host to deal the next round.';
-    const firstLine = this.infoText.text.split('\n')[0];
-    this.infoText.setText(`${firstLine}\n${hint}`);
+    this.nextButton.setLabel(this.gameOver ? 'New game' : 'Next round');
+    let hint: string;
+    if (this.gameOver) {
+      const champion = this.roomPlayers.find((p) => (this.balances.get(p.id) ?? 0) >= SETTINGS.ante);
+      const who = champion ? (champion.id === this.myId ? 'You have' : `${champion.name} has`) : '';
+      hint = (champion ? `GAME OVER! ${who} won all the coins. ` : 'GAME OVER! Nobody has enough coins left. ') +
+        (this.isHost ? `Press New game to play again with ${SETTINGS.startingBalance} coins each.` : 'Waiting for the host to start a new game.');
+    } else {
+      hint = this.isHost ? 'Press Next round when everyone is ready.' : 'Waiting for the host to deal the next round.';
+    }
+    this.setInfo(this.resultText ? `${this.resultText}\n${hint}` : hint);
   }
 
   private startNext(): void {
@@ -315,7 +410,7 @@ export class OnlineGameScene extends Phaser.Scene {
   }
 
   private nameOf(id: string): string {
-    return this.players.find((p) => p.id === id)?.name ?? 'Someone';
+    return (this.players.find((p) => p.id === id) ?? this.roomPlayers.find((p) => p.id === id))?.name ?? 'Someone';
   }
 
   private oppSlotX(id: string): number {
@@ -338,7 +433,8 @@ export class OnlineGameScene extends Phaser.Scene {
   private drawOpponents(): void {
     for (const p of this.opponents) {
       const x = this.oppSlotX(p.id);
-      const name = this.add.text(x, 28, p.name + (p.isHost ? ' (host)' : ''), { ...TEXT, fontSize: '20px' });
+      const name = this.add.text(x, 28, '', { ...TEXT, fontSize: '20px' }); // filled in by updateHud
+      this.oppNames.set(p.id, name);
       const status = this.add.text(x, 170, 'arranging...', { ...TEXT, fontSize: '15px', color: '#cccccc' });
       this.roundLayer.add([name.setOrigin(0.5), status.setOrigin(0.5)]);
       this.oppStatus.set(p.id, status);

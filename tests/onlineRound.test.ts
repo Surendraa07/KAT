@@ -9,9 +9,9 @@ import type { ServerMessage } from '../src/net/protocol';
 type Msg<T extends ServerMessage['type']> = Extract<ServerMessage, { type: T }>;
 
 // A pretend network, like in rooms.test.ts, plus helpers to start a room with some players.
-function setup(playerCount: number) {
+function setup(playerCount: number, startingBalance?: number) {
   const inbox = new Map<string, ServerMessage[]>();
-  const rooms = new Rooms((id, msg) => inbox.set(id, [...(inbox.get(id) ?? []), msg]), Math.random);
+  const rooms = new Rooms((id, msg) => inbox.set(id, [...(inbox.get(id) ?? []), msg]), Math.random, startingBalance);
   const ids = Array.from({ length: playerCount }, (_, i) => `p${i}`);
   rooms.handle(ids[0], { type: 'create', name: 'Host' });
   const code = (inbox.get(ids[0])![0] as Msg<'joined'>).code;
@@ -160,6 +160,83 @@ describe('arranging time limit', () => {
     rooms.handle('p0', { type: 'start' });
     rooms.handle('p1', { type: 'leave' });
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('online coins', () => {
+  const { ante, startingBalance } = SETTINGS;
+  const balances = (room: Msg<'room'>) => Object.fromEntries(room.players.map((p) => [p.id, p.balance]));
+
+  it('takes the ante from everyone into the pot when a round is dealt', () => {
+    const { rooms, lastOf } = setup(3);
+    rooms.handle('p0', { type: 'start' });
+    expect(lastOf('p1', 'dealt')!.pot).toBe(3 * ante);
+    expect(lastOf('p1', 'dealt')!.players.every((p) => p.balance === startingBalance - ante)).toBe(true);
+    expect(lastOf('p1', 'room')!.pot).toBe(3 * ante);
+  });
+
+  it('gives the winner the whole pot, or carries it over on a kitti', () => {
+    const { rooms, lastOf, arrangeAll } = setup(3);
+    rooms.handle('p0', { type: 'start' });
+    arrangeAll();
+    const reveal = lastOf('p0', 'reveal')!;
+    expect(reveal.pot).toBe(3 * ante);
+    const room = lastOf('p0', 'room')!;
+    const after = balances(room);
+    if (reveal.winner) {
+      expect(after[reveal.winner]).toBe(startingBalance - ante + 3 * ante);
+      expect(room.pot).toBe(0);
+    } else {
+      expect(room.pot).toBe(3 * ante); // kitti: the pot stays in the middle
+    }
+    // Coins are never made or lost: wallets + pot always add up to what everyone started with.
+    expect(Object.values(after).reduce((a, b) => a + b, 0) + room.pot).toBe(3 * startingBalance);
+  });
+
+  it('keeps a leaving player’s ante in the pot', () => {
+    const { rooms, lastOf } = setup(3);
+    rooms.handle('p0', { type: 'start' });
+    rooms.handle('p2', { type: 'leave' });
+    expect(lastOf('p0', 'room')!.pot).toBe(3 * ante);
+  });
+
+  it('ends the game when only one player can pay, sits out a broke player, and restarts', () => {
+    // Everyone starts with exactly one ante, so after a round with a winner the loser is broke.
+    const { rooms, inbox, lastOf, arrangeAll } = setup(2, ante);
+    let reveal: Msg<'reveal'>;
+    let tries = 0;
+    do {
+      rooms.handle('p0', { type: 'start' }); // a kitti leaves both broke, so this starts a new game
+      arrangeAll(['p0', 'p1']);
+      reveal = lastOf('p0', 'reveal')!;
+    } while (reveal.winner === null && ++tries < 50);
+    expect(reveal.gameOver).toBe(true);
+    const loser = reveal.winner === 'p0' ? 'p1' : 'p0';
+    expect(balances(lastOf('p0', 'room')!)).toEqual({ [reveal.winner!]: 2 * ante, [loser]: 0 });
+
+    // A newcomer can pay, so the game goes on: the broke player sits out and watches.
+    const code = lastOf('p0', 'room')!.code;
+    rooms.handle('p2', { type: 'join', code, name: 'New' });
+    rooms.handle('p0', { type: 'start' });
+    const room = lastOf('p0', 'room')!;
+    expect(room.inRound.sort()).toEqual([reveal.winner!, 'p2'].sort());
+    expect((inbox.get(loser) ?? []).filter((m) => m.type === 'dealt')).toHaveLength(tries + 1); // no new deal for them
+    expect(balances(room)[loser]).toBe(0);
+  });
+
+  it('starts a new game with fresh coins when the host deals after game over', () => {
+    const { rooms, lastOf, arrangeAll } = setup(2, ante);
+    let reveal: Msg<'reveal'>;
+    let tries = 0;
+    do {
+      rooms.handle('p0', { type: 'start' });
+      arrangeAll(['p0', 'p1']);
+      reveal = lastOf('p0', 'reveal')!;
+    } while (reveal.winner === null && ++tries < 50);
+    rooms.handle('p0', { type: 'start' });
+    const dealt = lastOf('p1', 'dealt')!;
+    expect(dealt.players.map((p) => p.balance)).toEqual([0, 0]); // both back to one ante, which they just paid
+    expect(dealt.pot).toBe(2 * ante);
   });
 });
 

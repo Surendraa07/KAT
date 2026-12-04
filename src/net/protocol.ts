@@ -8,6 +8,7 @@ export interface RoomPlayer {
   id: string;
   name: string;
   isHost: boolean; // the host is the player who will start the game
+  balance: number; // coins at this table (online coins are separate from your offline coins)
 }
 
 /** Client -> server */
@@ -21,10 +22,17 @@ export type ClientMessage =
 /** Server -> client */
 export type ServerMessage =
   | { type: 'joined'; code: string; you: string } // you are in room `code`; `you` is your player id
-  | { type: 'room'; code: string; players: RoomPlayer[]; playing: boolean } // player list; playing = a round is on
-  | { type: 'dealt'; round: number; cards: Card[]; players: RoomPlayer[]; seconds: number } // only YOUR cards; players = who is in the round; seconds = time to arrange
+  | { type: 'room'; code: string; players: RoomPlayer[]; playing: boolean; pot: number; inRound: string[] } // playing = a round is on; inRound = ids dealt in
+  | { type: 'dealt'; round: number; cards: Card[]; players: RoomPlayer[]; seconds: number; pot: number } // only YOUR cards; players = who is in the round (balances after the ante); seconds = time to arrange
   | { type: 'arranged'; ready: string[] } // ids of players who have confirmed their groups
-  | { type: 'reveal'; arrangements: RevealedHand[]; showWinners: (string | null)[]; winner: string | null } // null = voided / kitti
+  | {
+      type: 'reveal';
+      arrangements: RevealedHand[];
+      showWinners: (string | null)[]; // null = show voided
+      winner: string | null; // null = kitti
+      pot: number; // the pot: the winner takes it, or on a kitti it carries over
+      gameOver: boolean; // fewer than 2 players can pay the next ante; the host's next start begins a new game
+    }
   | { type: 'cancelled'; message: string } // the round was stopped, e.g. too many players left
   | { type: 'error'; message: string };
 

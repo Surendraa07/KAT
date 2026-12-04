@@ -29,6 +29,7 @@ interface Room {
   players: RoomPlayer[]; // in joining order; the host is always players[0]
   roundNumber: number;
   round: Round | null; // null between rounds
+  pot: number; // coins in the middle; stays there after a kitti
 }
 
 // The round being played. Only the server ever sees everyone's cards: each player is sent
@@ -47,11 +48,13 @@ export class Rooms {
   private roomOf = new Map<string, string>(); // player id -> room code
   private readonly send: Send;
   private readonly random: () => number;
+  private readonly startingBalance: number;
 
-  // `random` is a parameter so tests can make room codes predictable.
-  constructor(send: Send, random: () => number = Math.random) {
+  // `random` and `startingBalance` are parameters so tests can control them.
+  constructor(send: Send, random: () => number = Math.random, startingBalance: number = SETTINGS.startingBalance) {
     this.send = send;
     this.random = random;
+    this.startingBalance = startingBalance;
   }
 
   /** Handle one message from a connected player. */
@@ -84,7 +87,7 @@ export class Rooms {
   private create(playerId: string, name: string): void {
     this.leave(playerId); // you can only be in one room at a time
     const code = this.newCode();
-    this.rooms.set(code, { code, players: [], roundNumber: 0, round: null });
+    this.rooms.set(code, { code, players: [], roundNumber: 0, round: null, pot: 0 });
     this.addPlayer(code, playerId, name);
   }
 
@@ -101,7 +104,7 @@ export class Rooms {
 
   private addPlayer(code: string, playerId: string, name: string): void {
     const room = this.rooms.get(code)!;
-    room.players.push({ id: playerId, name, isHost: room.players.length === 0 });
+    room.players.push({ id: playerId, name, isHost: room.players.length === 0, balance: this.startingBalance });
     this.roomOf.set(playerId, code);
     this.send(playerId, { type: 'joined', code, you: playerId });
     this.broadcastRoom(room);
@@ -151,7 +154,20 @@ export class Rooms {
       return this.send(playerId, { type: 'error', message: 'You need at least 2 players to start.' });
     }
 
-    const players = room.players.map((p) => ({ ...p }));
+    const canPay = () => room.players.filter((p) => p.balance >= SETTINGS.ante);
+    if (canPay().length < 2) {
+      // Only one player (or nobody) can pay the ante: that game is over, so start a new one.
+      room.players.forEach((p) => (p.balance = this.startingBalance));
+      room.pot = 0;
+    }
+    // Everyone who can pay the ante plays; anyone who can't sits out and watches.
+    const playing = canPay();
+    for (const p of playing) {
+      p.balance -= SETTINGS.ante;
+      room.pot += SETTINGS.ante;
+    }
+
+    const players = playing.map((p) => ({ ...p }));
     const { hands } = deal(shuffle(createDeck(), this.random), players.length);
     room.roundNumber++;
     const seconds = SETTINGS.arrangeSeconds;
@@ -163,7 +179,14 @@ export class Rooms {
     };
     // Each player gets a different message: their own cards and nobody else's.
     players.forEach((p, i) =>
-      this.send(p.id, { type: 'dealt', round: room.roundNumber, cards: hands[i], players: players.map((q) => ({ ...q })), seconds }),
+      this.send(p.id, {
+        type: 'dealt',
+        round: room.roundNumber,
+        cards: hands[i],
+        players: players.map((q) => ({ ...q })),
+        seconds,
+        pot: room.pot,
+      }),
     );
     this.broadcastRoom(room);
   }
@@ -212,11 +235,22 @@ export class Rooms {
     const result = resolveRound(ids.map((id) => round.arrangements.get(id)!));
     const idAt = (pos: number | null) => (pos === null ? null : ids[pos]); // list position -> player id
     this.endRound(room); // everyone is ready, so the time limit is no longer needed
+
+    // The winner takes the whole pot. On a kitti (no winner) it stays for the next round.
+    const winner = idAt(result.winner);
+    const pot = room.pot;
+    const winnerPlayer = room.players.find((p) => p.id === winner);
+    if (winnerPlayer) {
+      winnerPlayer.balance += pot;
+      room.pot = 0;
+    }
     this.broadcast(room, {
       type: 'reveal',
       arrangements: ids.map((id) => ({ id, groups: round.arrangements.get(id)! })),
       showWinners: result.showWinners.map(idAt),
-      winner: idAt(result.winner),
+      winner,
+      pot,
+      gameOver: room.players.filter((p) => p.balance >= SETTINGS.ante).length < 2,
     });
     this.broadcastRoom(room);
   }
@@ -233,7 +267,8 @@ export class Rooms {
   /** Tell everyone in the room who is in it. */
   private broadcastRoom(room: Room): void {
     const players = room.players.map((p) => ({ ...p }));
-    this.broadcast(room, { type: 'room', code: room.code, players, playing: room.round !== null });
+    const inRound = room.round ? room.round.players.map((p) => p.id) : [];
+    this.broadcast(room, { type: 'room', code: room.code, players, playing: room.round !== null, pot: room.pot, inRound });
   }
 
   private newCode(): string {
