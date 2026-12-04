@@ -1,12 +1,13 @@
 import Phaser from 'phaser';
 import type { Card } from '../game/card';
 import { describeGroup, handName } from '../game/hand';
-import { toGroups, validateArrangement } from '../game/round';
+import { sortGroups, toGroups, validateArrangement } from '../game/round';
 import type { Connection } from '../net/connection';
 import type { RoomPlayer, ServerMessage } from '../net/protocol';
 import { CARD_H, CARD_W, CardView } from '../ui/CardView';
 import { makeButton, type Button } from '../ui/button';
 import { sounds } from '../ui/sound';
+import { Countdown } from '../ui/countdown';
 import { MOVE_MS, SHOW_MS, opponentCardLayout, playShow } from '../ui/showAnimation';
 
 // The online table. It looks like the offline one, but this screen decides nothing:
@@ -47,6 +48,8 @@ export class OnlineGameScene extends Phaser.Scene {
   private showTexts: Phaser.GameObjects.Text[] = [];
   private confirmButton!: Button;
   private nextButton!: Button;
+  private countdown!: Countdown;
+  private seconds = 60; // time to arrange, as the server said
 
   constructor() {
     super('OnlineGameScene');
@@ -58,6 +61,7 @@ export class OnlineGameScene extends Phaser.Scene {
     this.roundNumber = data.dealt.round;
     this.players = data.dealt.players;
     this.myCards = data.dealt.cards;
+    this.seconds = data.dealt.seconds;
   }
 
   create(): void {
@@ -70,6 +74,7 @@ export class OnlineGameScene extends Phaser.Scene {
     this.confirmButton = makeButton(this, width / 2 - 115, 650, 'Confirm', () => this.confirm(), 210);
     this.nextButton = makeButton(this, width / 2 + 115, 650, 'Next round', () => this.startNext(), 210);
     makeButton(this, 70, 690, 'Leave', () => this.leave(), 110);
+    this.countdown = new Countdown(this, width - 120, 650);
 
     this.stopListening = [
       this.connection.onMessage((m) => this.onServerMessage(m)),
@@ -96,6 +101,7 @@ export class OnlineGameScene extends Phaser.Scene {
         this.roundNumber = message.round;
         this.players = message.players;
         this.myCards = message.cards;
+        this.seconds = message.seconds;
         this.startRound();
         break;
       case 'room':
@@ -110,6 +116,7 @@ export class OnlineGameScene extends Phaser.Scene {
         this.reveal(message);
         break;
       case 'cancelled':
+        this.countdown.stop();
         sounds.kitti();
         this.setPhase('roundOver');
         this.setInfo(message.message);
@@ -145,6 +152,16 @@ export class OnlineGameScene extends Phaser.Scene {
     sounds.flip();
     this.showArrangeHint();
     this.setPhase('arranging');
+    // Keeps running after we confirm, to show how long the others have left.
+    this.countdown.start(this.seconds, () => this.timeUp());
+  }
+
+  /** Out of time: send the cards as grouped now, strongest group first so it's always legal. */
+  private timeUp(): void {
+    if (this.phase !== 'arranging') return;
+    this.myCards = sortGroups(toGroups(this.myCards)).flat();
+    this.drawMine();
+    this.confirm();
   }
 
   private showArrangeHint(): void {
@@ -175,6 +192,7 @@ export class OnlineGameScene extends Phaser.Scene {
   }
 
   private reveal(message: Extract<ServerMessage, { type: 'reveal' }>): void {
+    this.countdown.stop(); // everyone is ready (or time ran out)
     this.setPhase('revealing');
     this.setInfo('Revealing...');
     this.oppStatus.forEach((t) => t.setText(''));

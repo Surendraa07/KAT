@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest';
-import { Rooms } from '../server/rooms';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { GRACE_MS, Rooms } from '../server/rooms';
+import { SETTINGS } from '../src/settings';
 import { botArrange } from '../src/game/bot';
-import { readGroups, resolveRound } from '../src/game/round';
+import { readGroups, resolveRound, validateArrangement } from '../src/game/round';
 import type { Card } from '../src/game/card';
 import type { ServerMessage } from '../src/net/protocol';
 
@@ -110,6 +111,55 @@ describe('online round', () => {
     expect(lastOf('late', 'dealt')).toBeUndefined();
     rooms.handle('late', { type: 'arrange', groups: [] });
     expect(lastOf('late', 'error')!.message).toBe("You're not in a round right now.");
+  });
+});
+
+describe('arranging time limit', () => {
+  afterEach(() => vi.useRealTimers());
+  const timeLimit = SETTINGS.arrangeSeconds * 1000 + GRACE_MS;
+
+  it('tells players how long they have', () => {
+    const { rooms, lastOf } = setup(2);
+    rooms.handle('p0', { type: 'start' });
+    expect(lastOf('p1', 'dealt')!.seconds).toBe(SETTINGS.arrangeSeconds);
+  });
+
+  it("plays a slow player's cards when time runs out, strongest group first", () => {
+    vi.useFakeTimers();
+    const { rooms, lastOf, cardsOf, arrangeAll } = setup(3);
+    rooms.handle('p0', { type: 'start' });
+    arrangeAll(['p0']);
+    vi.advanceTimersByTime(timeLimit - 1);
+    expect(lastOf('p0', 'reveal')).toBeUndefined(); // not yet
+
+    vi.advanceTimersByTime(1);
+    const reveal = lastOf('p0', 'reveal')!;
+    expect(reveal.arrangements.map((a) => a.id)).toEqual(['p0', 'p1', 'p2']);
+    for (const id of ['p1', 'p2']) {
+      const groups = reveal.arrangements.find((a) => a.id === id)!.groups;
+      expect(validateArrangement(groups)).toBeNull(); // always a legal order
+      expect(groups.flat().map(key).sort()).toEqual(cardsOf(id).map(key).sort()); // their own cards
+    }
+  });
+
+  it('skips the wait when everyone is ready, and the old clock never fires', () => {
+    vi.useFakeTimers();
+    const { rooms, inbox, arrangeAll } = setup(2);
+    rooms.handle('p0', { type: 'start' });
+    arrangeAll();
+    expect(vi.getTimerCount()).toBe(0); // the time limit was cancelled
+    const reveals = () => inbox.get('p0')!.filter((m) => m.type === 'reveal').length;
+    expect(reveals()).toBe(1);
+    vi.advanceTimersByTime(timeLimit);
+    expect(reveals()).toBe(1);
+  });
+
+  it('stops the clock when the round is cancelled', () => {
+    vi.useFakeTimers();
+    const { rooms } = setup(2);
+    rooms.handle('p0', { type: 'start' });
+    rooms.handle('p1', { type: 'leave' });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

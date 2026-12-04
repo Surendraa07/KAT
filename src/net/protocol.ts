@@ -22,7 +22,7 @@ export type ClientMessage =
 export type ServerMessage =
   | { type: 'joined'; code: string; you: string } // you are in room `code`; `you` is your player id
   | { type: 'room'; code: string; players: RoomPlayer[]; playing: boolean } // player list; playing = a round is on
-  | { type: 'dealt'; round: number; cards: Card[]; players: RoomPlayer[] } // only YOUR cards; players = who is in the round
+  | { type: 'dealt'; round: number; cards: Card[]; players: RoomPlayer[]; seconds: number } // only YOUR cards; players = who is in the round; seconds = time to arrange
   | { type: 'arranged'; ready: string[] } // ids of players who have confirmed their groups
   | { type: 'reveal'; arrangements: RevealedHand[]; showWinners: (string | null)[]; winner: string | null } // null = voided / kitti
   | { type: 'cancelled'; message: string } // the round was stopped, e.g. too many players left

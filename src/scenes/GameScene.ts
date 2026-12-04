@@ -3,7 +3,7 @@ import { SETTINGS } from '../settings';
 import type { Card } from '../game/card';
 import { createDeck, deal, shuffle } from '../game/deck';
 import { describeGroup, handName } from '../game/hand';
-import { resolveRound, toGroups, validateArrangement, type Arrangement } from '../game/round';
+import { resolveRound, sortGroups, toGroups, validateArrangement, type Arrangement } from '../game/round';
 import { botArrange } from '../game/bot';
 import {
   canAfford,
@@ -18,6 +18,7 @@ import {
 import { CARD_H, CARD_W, CardView } from '../ui/CardView';
 import { makeButton, type Button } from '../ui/button';
 import { sounds } from '../ui/sound';
+import { Countdown } from '../ui/countdown';
 import { MOVE_MS, SHOW_MS, opponentCardLayout, playShow } from '../ui/showAnimation';
 
 // The table screen. One round goes:
@@ -57,6 +58,7 @@ export class GameScene extends Phaser.Scene {
   private showTexts: Phaser.GameObjects.Text[] = [];
   private confirmButton!: Button;
   private nextButton!: Button;
+  private countdown!: Countdown;
 
   constructor() {
     super('GameScene');
@@ -91,6 +93,7 @@ export class GameScene extends Phaser.Scene {
     this.confirmButton = makeButton(this, width / 2 - 115, 650, 'Confirm', () => this.confirm(), 210);
     this.nextButton = makeButton(this, width / 2 + 115, 650, 'Next round', () => this.next(), 210);
     makeButton(this, 70, 690, 'Menu', () => this.scene.start('TitleScene'), 110);
+    this.countdown = new Countdown(this, width - 120, 650);
 
     this.startRound();
   }
@@ -130,6 +133,7 @@ export class GameScene extends Phaser.Scene {
       this.flipHumanCards();
       this.showArrangeHint();
       this.setPhase('arranging');
+      this.countdown.start(SETTINGS.arrangeSeconds, () => this.timeUp());
     });
   }
 
@@ -211,9 +215,18 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     this.arrangements.set(0, groups);
+    this.countdown.stop();
     this.selectCard(null);
     this.setPhase('revealing');
     this.reveal();
+  }
+
+  /** Out of time: play the cards as grouped now, strongest group first so it's always legal. */
+  private timeUp(): void {
+    if (this.phase !== 'arranging') return;
+    this.humanCards = sortGroups(toGroups(this.humanCards)).flat();
+    this.drawHuman();
+    this.confirm();
   }
 
   /** Reveal shows 1, 2, 3 one after another, then settle the pot. */

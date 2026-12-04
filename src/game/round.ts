@@ -9,6 +9,11 @@ export function toGroups(cards: readonly Card[]): Arrangement {
   return [cards.slice(0, 3), cards.slice(3, 6), cards.slice(6, 9)];
 }
 
+/** Order groups strongest first, so the arrangement is always legal. */
+export function sortGroups(groups: Arrangement): Arrangement {
+  return [...groups].sort((x, y) => compareGroups(y, x));
+}
+
 /** Returns an error message, or null if group 1 ≥ group 2 ≥ group 3. */
 export function validateArrangement(groups: Arrangement): string | null {
   if (groups.length !== 3 || groups.some((g) => g.length !== 3)) {

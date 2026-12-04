@@ -1,7 +1,7 @@
 import type { Card } from './card';
 import { createDeck, deal, shuffle } from './deck';
 import { compareValues, evaluateGroup, type GroupValue } from './hand';
-import type { Arrangement } from './round';
+import { sortGroups, type Arrangement } from './round';
 
 // How a bot arranges its 9 cards:
 // 1. Try every way to split 9 cards into 3 groups (only 280 ways).
@@ -31,10 +31,8 @@ export function allSplits(cards: readonly Card[]): Arrangement[] {
   return splits;
 }
 
-/** Order groups strongest first, so the arrangement is always legal. */
-export function sortGroups(groups: Arrangement): Arrangement {
-  return [...groups].sort((x, y) => compareValues(evaluateGroup(y), evaluateGroup(x)));
-}
+// sortGroups lives in round.ts (the server uses it too); re-exported here for older imports.
+export { sortGroups };
 
 /** Fraction of `sorted` (weakest first) that `v` beats; ties count as half. */
 function fractionBeaten(v: GroupValue, sorted: readonly GroupValue[]): number {

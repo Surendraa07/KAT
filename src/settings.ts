@@ -6,4 +6,5 @@ export const SETTINGS = {
   groupSize: 3,
   minBots: 1,
   maxBots: 4,
+  arrangeSeconds: 60, // time to arrange your cards before they are played as they are
 } as const;

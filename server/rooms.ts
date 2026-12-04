@@ -5,7 +5,7 @@
 import { SETTINGS } from '../src/settings.ts';
 import type { Card } from '../src/game/card.ts';
 import { createDeck, deal, shuffle } from '../src/game/deck.ts';
-import { readGroups, resolveRound, validateArrangement, type Arrangement } from '../src/game/round.ts';
+import { readGroups, resolveRound, sortGroups, toGroups, validateArrangement, type Arrangement } from '../src/game/round.ts';
 import {
   cleanCode,
   cleanName,
@@ -16,6 +16,10 @@ import {
 } from '../src/net/protocol.ts';
 
 export const MAX_PLAYERS = SETTINGS.maxBots + 1; // same table size as the offline game
+
+// Players' own countdowns hit zero first and send their cards; the server waits a few seconds
+// longer for slow connections before it plays the cards of anyone still missing.
+export const GRACE_MS = 3000;
 
 // No I or O: they look too much like 1 and 0 when a friend reads the code out.
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -33,6 +37,7 @@ interface Round {
   players: RoomPlayer[]; // who was dealt in; someone who joins mid-round waits for the next one
   hands: Map<string, Card[]>;
   arrangements: Map<string, Arrangement>;
+  timer: ReturnType<typeof setTimeout>; // the arranging time limit
 }
 
 export type Send = (playerId: string, message: ServerMessage) => void;
@@ -110,6 +115,7 @@ export class Rooms {
     const room = this.rooms.get(code)!;
     room.players = room.players.filter((p) => p.id !== playerId);
     if (room.players.length === 0) {
+      this.endRound(room);
       this.rooms.delete(code); // nobody left: throw the room away
       return;
     }
@@ -122,7 +128,7 @@ export class Rooms {
       round.hands.delete(playerId);
       round.arrangements.delete(playerId);
       if (round.players.length < 2) {
-        room.round = null;
+        this.endRound(room);
         this.broadcast(room, { type: 'cancelled', message: 'Too many players left, so the round was stopped.' });
       } else {
         this.broadcast(room, { type: 'arranged', ready: [...round.arrangements.keys()] });
@@ -148,10 +154,16 @@ export class Rooms {
     const players = room.players.map((p) => ({ ...p }));
     const { hands } = deal(shuffle(createDeck(), this.random), players.length);
     room.roundNumber++;
-    room.round = { players, hands: new Map(players.map((p, i) => [p.id, hands[i]])), arrangements: new Map() };
+    const seconds = SETTINGS.arrangeSeconds;
+    room.round = {
+      players,
+      hands: new Map(players.map((p, i) => [p.id, hands[i]])),
+      arrangements: new Map(),
+      timer: setTimeout(() => this.timeUp(room), seconds * 1000 + GRACE_MS),
+    };
     // Each player gets a different message: their own cards and nobody else's.
     players.forEach((p, i) =>
-      this.send(p.id, { type: 'dealt', round: room.roundNumber, cards: hands[i], players: players.map((q) => ({ ...q })) }),
+      this.send(p.id, { type: 'dealt', round: room.roundNumber, cards: hands[i], players: players.map((q) => ({ ...q })), seconds }),
     );
     this.broadcastRoom(room);
   }
@@ -175,6 +187,22 @@ export class Rooms {
     this.finishIfReady(room);
   }
 
+  /** Time's up: anyone who hasn't confirmed plays their cards as dealt, strongest group first. */
+  private timeUp(room: Room): void {
+    const round = room.round;
+    if (!round || this.rooms.get(room.code) !== room) return; // the round or room has already ended
+    for (const [id, hand] of round.hands) {
+      if (!round.arrangements.has(id)) round.arrangements.set(id, sortGroups(toGroups(hand)));
+    }
+    this.finishIfReady(room);
+  }
+
+  /** Stop the clock and clear the round. */
+  private endRound(room: Room): void {
+    if (room.round) clearTimeout(room.round.timer);
+    room.round = null;
+  }
+
   /** Once everyone in the round has confirmed, decide the result and show all the groups. */
   private finishIfReady(room: Room): void {
     const round = room.round;
@@ -183,7 +211,7 @@ export class Rooms {
     const ids = round.players.map((p) => p.id);
     const result = resolveRound(ids.map((id) => round.arrangements.get(id)!));
     const idAt = (pos: number | null) => (pos === null ? null : ids[pos]); // list position -> player id
-    room.round = null;
+    this.endRound(room); // everyone is ready, so the time limit is no longer needed
     this.broadcast(room, {
       type: 'reveal',
       arrangements: ids.map((id) => ({ id, groups: round.arrangements.get(id)! })),
