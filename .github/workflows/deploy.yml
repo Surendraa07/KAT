@@ -28,6 +28,9 @@ jobs:
       - run: npm ci
       - run: npm test # a failing test stops the deploy, so a broken game never goes live
       - run: npm run build
+        env:
+          # The game server on Render. Baking it in at build time turns on "Play online".
+          VITE_SERVER_URL: wss://kat-6m4j.onrender.com
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
