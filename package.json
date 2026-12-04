@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "server": "node --watch server/main.ts"
+    "server": "node --watch server/main.ts",
+    "start": "node server/main.ts"
   },
   "dependencies": {
     "phaser": "^4.2.1",

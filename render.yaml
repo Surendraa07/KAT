@@ -6,7 +6,7 @@ services:
     runtime: node
     plan: free # free servers sleep after 15 idle minutes; the first player then waits ~1 minute
     buildCommand: npm ci --omit=dev # the server only needs `ws` at run time
-    startCommand: node server/main.ts
+    startCommand: npm start
     healthCheckPath: /
     autoDeploy: true # redeploy whenever main is pushed
     envVars:
